@@ -1,0 +1,42 @@
+{
+  "id": "doubao",
+  "name": "豆包",
+  "url": "https://www.doubao.com/chat/",
+  "match": "https://www.doubao.com/chat",
+  "settleMs": 3000,
+  "timeoutMs": 180000,
+  "login": {
+    "blocked": [
+      "iframe[src*='captcha']",
+      "text=请完成验证",
+      "text=拖动滑块",
+      "text=安全验证"
+    ],
+    "loggedOut": [
+      "[data-testid='to_login_button']",
+      "button:has-text('登录')"
+    ],
+    "loggedIn": [
+      "[data-testid='chat_input_input']",
+      "div[contenteditable='true']"
+    ]
+  },
+  "input": [
+    "[data-testid='chat_input_input'] [contenteditable='true']",
+    "[data-testid='chat_input_input'] textarea",
+    "[contenteditable='true']"
+  ],
+  "send": [
+    "[data-testid='chat_input_send_button']",
+    "button[aria-label*='发送']"
+  ],
+  "answer": [
+    "[data-testid='message_text_content']",
+    "[data-testid='receive_message'] .message-content",
+    "[class*='message-content']"
+  ],
+  "busy": [
+    "[data-testid='chat_input_stop_button']",
+    "button[aria-label*='停止']"
+  ]
+}

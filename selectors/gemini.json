@@ -1,0 +1,44 @@
+{
+  "id": "gemini",
+  "name": "Gemini",
+  "url": "https://gemini.google.com/app",
+  "match": "https://gemini.google.com/",
+  "settleMs": 3000,
+  "timeoutMs": 180000,
+  "login": {
+    "blocked": [
+      "iframe[src*='recaptcha']",
+      "text=Verify it's you",
+      "text=确认是您本人"
+    ],
+    "loggedOut": [
+      "a[href*='accounts.google.com/ServiceLogin']",
+      "a[href*='accounts.google.com/v3/signin']",
+      "a[href*='accounts.google.com/SignUp']",
+      "button:has-text('Sign in')",
+      "text=登录即可保存"
+    ],
+    "loggedIn": [
+      "a[href*='SignOutOptions']",
+      "user-avatar",
+      "[data-test-id='user-profile']",
+      "img[alt*='个人资料']"
+    ]
+  },
+  "input": [
+    "rich-textarea div.ql-editor[contenteditable='true']",
+    "div.ql-editor[contenteditable='true']",
+    "rich-textarea [contenteditable='true']"
+  ],
+  "send": [],
+  "answer": [
+    "model-response message-content",
+    "message-content.model-response-text",
+    "structured-content-container.model-response-text",
+    "model-response-content"
+  ],
+  "busy": [
+    "mat-progress-bar",
+    ".loading-indicator"
+  ]
+}

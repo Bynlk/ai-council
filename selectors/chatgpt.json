@@ -1,0 +1,50 @@
+{
+  "id": "chatgpt",
+  "name": "ChatGPT",
+  "url": "https://chatgpt.com/",
+  "match": "https://chatgpt.com/",
+  "settleMs": 5000,
+  "timeoutMs": 180000,
+  "login": {
+    "blocked": [
+      "iframe[src*='challenges.cloudflare.com']",
+      "#challenge-form",
+      "text=Just a moment"
+    ],
+    "loggedOut": [
+      "button:has-text('登录')",
+      "button:has-text('Log in')",
+      "a[href*='auth/login']",
+      "[data-testid='login-button']"
+    ],
+    "loggedIn": [
+      "#prompt-textarea",
+      "div[contenteditable='true']",
+      "[data-testid='profile-button']"
+    ]
+  },
+  "input": [
+    "#prompt-textarea",
+    "div[contenteditable='true']",
+    "textarea[data-id='root']"
+  ],
+  "send": [
+    "button[data-testid='send-button']",
+    "button[aria-label*='发送']",
+    "button[aria-label*='Send']"
+  ],
+  "answer": [
+    "[data-chatgpt-assistant-response]",
+    "[data-message-author-role='assistant'] .markdown",
+    "[data-message-author-role='assistant']"
+  ],
+  "busy": [
+    "button[data-testid='stop-button']",
+    "button[aria-label*='停止']",
+    "button[aria-label*='Stop']"
+  ],
+  "stripPrefix": [
+    "ChatGPT 说：",
+    "ChatGPT said:"
+  ]
+}
