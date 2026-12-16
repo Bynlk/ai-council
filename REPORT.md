@@ -1,7 +1,7 @@
-# AI Council 0.4.0 · 收尾报告（手动点名版）
+# AI Council 0.5.0 · 收尾报告（手动点名 + 富媒体）
 
-日期：2026-12-15
-状态：手动点名版重构、提示词去玩法化、前端重设计与极简化、Markdown 增强与全按钮回归、上架资产与清单准备完成，测试（`node --test` 48/48 + UI 冒烟 51 项）、真实网页可行性探测、开发目录实机加载、真机单家点名与面板截图均已完成（见第 2、2.5、2.6、3、5 节）。
+日期：2026-12-16（0.4.0 主体完成于 2026-12-15）
+状态：0.4.0 的手动点名、提示词去玩法化、Markdown 增强与上架准备已完成；0.5.0 在此基础上补齐全站富媒体回复（生图、视频、交互式 HTML / 3D 预览），测试 `node --test` 59/59、UI 冒烟 57 项全部通过，并完成三家真实网页抓取与面板渲染验证（含豆包异步视频从「确认」到面板原生播放的完整链路）。详见第 8 节。
 
 ---
 
@@ -327,3 +327,71 @@ $ node tests/ui.mjs
 5. **读回复靠文本**：`eval` 读 `innerText`，富文本/代码块/表格会退化为纯文本；需要结构化导出时后续可加 Markdown 节点提取。
 6. **真机覆盖不完整**：手动模式真机只验证了 Gemini 一次点名（2.6）；ChatGPT / 豆包的真实网页手动点名、三问上下文互通、手动模式下的真实总结导出，以及重启 Orca 后登录态保持，建议作为第一轮试用验收项。
 7. **功能未做项**：点胶囊即发没有撤销窗口；没有「改发给另一家」重发；`Tab` 换人未绑定（用鼠标点胶囊或 `⌘1..3`）。
+
+---
+
+## 8. 0.5.0 富媒体回复兼容（2026-12-16）
+
+### 8.1 目标与调研
+
+用户要求不只支持 ChatGPT 生图，还要兼容豆包视频/流程图、Gemini 交互式 HTML 和 3D 预览等。先在真实登录页里逐站检查 DOM 与产物路径：
+
+| 站点 | 富媒体 | 真实页面里的形态 | 插件策略 |
+| --- | --- | --- | --- |
+| ChatGPT | 生图、代码生成的图表 | `generated-image-gallery` / `generated-image-preview` 里的 blob 图；Python/matplotlib 返回 `data:application/octet-stream;base64,...` | 页面内 fetch blob；data URL 按魔数嗅探 png/jpeg/webp/gif |
+| Gemini | 生成图片、`inline-preview` 交互预览（流程图、3D 太阳系等） | 生成图是 `generated-image > single-image > img` 的 blob；预览源码在 Monaco 编辑器里，点「代码」后 `getModel().getValue()` 可读 | blob fetch 失败时把已加载的 `<img>` 画到 canvas 导出；预览点「代码」读源码、最多等约 3.75 秒，再切回「预览」 |
+| 豆包 | 生图、生成视频、HTML/SVG 流程图、HTML 代码块 | 图片是 CDN 外链；视频先回「生成好后主动发送」，最终视频卡片点播放后才在右侧画布挂 `<video>`；HTML 是 `<pre data-code-language="html">` / 代码块 | 外链图片/视频在 Node 侧下载；视频卡片懒加载时自动点播放、取到签名 mp4 URL 后按 Esc 关画布；HTML 源码用面板内沙箱 iframe 自行渲染 |
+
+### 8.2 统一数据模型
+
+- 适配器 `reply()` 仍可返回纯文本；有富内容时返回 `{ text, images, videos, htmls }`，无内容的字段不出现（保持 0.4.0 图片-only 测试的 `deepEqual` 契约）。
+- `images: [{ id, mime, data, alt }]`：png/jpeg/webp/gif，最多 4 张，单张 base64 ≤11MB（原始约 8MB）。
+- `videos: [{ id, mime, data, alt }]`：mp4/webm/quicktime/ogg，最多 2 个，单个 base64 ≤32MB（原始约 24MB）。
+- `htmls: [{ id, kind:'html', title, source }]`：最多 3 个，单个源码 ≤600KB；只接受 HTML/SVG 源码，不把任意脚本当 HTML 渲染。
+- `council.js` 负责清洗、入库、事件、导出：`sanitizeVideos` / `sanitizeHtmls` 拒绝错误 MIME、非法 base64、超限内容；`roundAnswers` 会显示「回复了 N 个视频 / 包含 N 个交互预览」；`toMarkdown` 导出图片 data URL、`<video controls src="data:...">` 和 HTML 代码块。
+
+### 8.3 桥接与面板
+
+- 会话文件仍保留完整 base64 / HTML 源码；`panelSession` / `panelPayload` 只把元数据发给面板，事件里也不带正文，避免超过 1MiB 桥上限。
+- 新增通用分片 RPC `council:asset`（每片 200000 字符，按 `id` 连续取到 `next < 0`），图片继续兼容原 `council:image`；视频和 HTML 源码都走新 RPC。
+- 面板：图片支持点击放大；视频使用原生 `<video controls playsinline>`；HTML 预览用 `sandbox="allow-scripts allow-forms allow-modals allow-downloads allow-pointer-lock allow-popups"` 的 iframe，**不授予 `allow-same-origin`**，预览脚本无法访问面板 DOM、桥和登录态；可「放大」进入全屏预览，Esc 或点遮罩关闭。
+- 纯图片/视频/HTML 回复不再显示无效的「复制」按钮；文本 + 富媒体混排时正常显示复制。
+
+### 8.4 真实抓取验证（2026-12-16）
+
+| 场景 | 结果 |
+| --- | --- |
+| ChatGPT 生图 / Python 图表 | 图片抓取与 `{ text, images }` 返回正常；图表 data URL 通过魔数识别为 PNG |
+| Gemini 生成图片 | blob fetch 被页面策略拦截后，canvas 兜底成功；真实图片 864×1152，base64 693544 字符 |
+| Gemini `inline-preview`（登录流程图 / 3D 太阳系） | 自动读取 Monaco 源码成功：16205 字符 / 7937 字符；面板沙箱 iframe 可渲染 |
+| 豆包 HTML/SVG 流程图 | 从回复 HTML 代码块抓到 3119 字符源码，面板预览正常 |
+| 豆包视频 | 真实卡片默认只有封面；点播放后从画布面板取到签名 mp4（1280×720，约 5 秒），Node 下载成功，base64 1693312 字符 |
+| 豆包异步视频完整链路 | 插件发送「确认」后先流式输出「我将为你生成…」、再回「大约需要 1-3 分钟」；`awaitingVideo` 两次都继续等待，约 2 分钟后拿到「你的视频生成好了。」+ 1 个 `video/mp4`，真实面板截图里是可原生播放的视频（0:05，1280×720） |
+| 桥接尺寸 | `council:status` 只含元数据，视频/HTML 通过 `council:asset` 分片；每片低于 1MiB |
+
+### 8.5 测试
+
+```
+$ node --test
+1..59
+# tests 59
+# suites 0
+# pass 59
+# fail 0
+```
+
+新增覆盖：页面脚本识别视频/交互预览、跳过视频封面图、适配器返回视频与 HTML、异步视频（流式半句 + 1-3 分钟提示）继续等待、council 清洗/入库/事件/导出、worker 的 `council:asset` 分片与 1MiB 限制、UI 视频控件 + 沙箱 iframe + 放大/关闭。UI 冒烟共 57 项（`node tests/ui.mjs`，全部通过，含真实视频与沙箱 HTML 渲染）。
+
+### 8.6 边界与已知限制
+
+- API 模式仍只返回文本，不调用网页版的生图、视频、联网或 HTML 预览工具。
+- 豆包「超级任务 / 写文件」式产物可能超过等待上限（ChatGPT/Gemini 4 分钟、豆包 6 分钟）；超时会标红，可在标签页里查看是否已生成后重试。只提取回复中的 HTML 代码块 / iframe，不解析超级任务的文件卡片。
+- 豆包视频卡片需要点一次播放才能拿到真实地址，插件会自动点并随后关闭画布；这会短暂打开右侧画布面板。
+- 交互式 HTML 的 CDN 资源需要联网；沙箱不授予同源权限，依赖同源存储或跨窗口能力的页面可能不完整。
+- 站点改版仍可能影响选择器或懒加载播放器结构，富媒体失败时会跳过并在日志里记录，不会让整条文字回复失败。
+
+### 8.7 清单与发布
+
+- `orca-plugin.json` / `package.json` 版本升到 `0.5.0`，manifest 描述加入富媒体；按 Orca 提示移除了已废弃的 `publisher` 字段（`engines.orca` 已 ≥1.4.246，目录会从仓库 owner 推导 `diqibadao.ai-council`），清除商城页面上的「publisher is deprecated」作者提示。
+- 本地 `orca plugin validate` / `inspect` 通过，开发插件（`local.ai-council`，由目录推导）重载后版本为 0.5.0；`orca plugin shot` 真面板 `errors: []`，截图见 `.orca/shots/local.ai-council-council.png`。
+- 商城仓库 `https://github.com/diqibadao/ai-council` 根目录同步本次插件文件，提交并推送 `main` 与 `v0.5.0` tag；Orca 社区目录会按 tag 自动生成 `0.5.0` 发布条目。

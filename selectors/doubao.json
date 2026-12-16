@@ -4,7 +4,7 @@
   "url": "https://www.doubao.com/chat/",
   "match": "https://www.doubao.com/chat",
   "settleMs": 3000,
-  "timeoutMs": 180000,
+  "timeoutMs": 360000,
   "login": {
     "blocked": [
       "iframe[src*='captcha']",
@@ -31,9 +31,21 @@
     "button[aria-label*='发送']"
   ],
   "answer": [
-    "[data-testid='message_text_content']",
-    "[data-testid='receive_message'] .message-content",
-    "[class*='message-content']"
+    "[data-testid='receive_message'] [data-testid='message_content']",
+    "[data-testid='receive_message'] .message-content"
+  ],
+  "answerImage": [
+    "img"
+  ],
+  "answerVideo": [
+    "video"
+  ],
+  "answerIgnore": [
+    "[data-testid='preamble-elapsed']",
+    "[data-testid='preamble-elapsed-timer']",
+    "[data-testid='expand-result-btn']",
+    "[data-testid='message_action_bar']",
+    "[data-testid='suggest_message_list']"
   ],
   "busy": [
     "[data-testid='chat_input_stop_button']",

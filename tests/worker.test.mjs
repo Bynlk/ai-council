@@ -452,6 +452,118 @@ test('检查连接：没有打开的标签页只报 not-open，不新建标签�
   await h.started.dispose()
 })
 
+test('图片回复：事件和会话响应不把 base64 整段塞过桥，面板用 council:image 分片取回整张图', async () => {
+  const png = 'A'.repeat(700000)
+  const adapters = {}
+  for (const id of C.MEMBER_IDS) {
+    adapters[id] = {
+      id,
+      name: C.MEMBER_BY_ID[id].name,
+      async reply() {
+        return { text: '', images: [{ mime: 'image/png', data: png, alt: '大图' }] }
+      }
+    }
+  }
+  const h = await harness({ buildAdapters: () => adapters })
+  await h.call('council:ask', { memberId: 'chatgpt', text: '画图' })
+  await settle(h, 4000)
+
+  const done = h.events.find(e => e.type === 'member-done')
+  assert.equal(done.images.length, 1)
+  assert.equal(done.images[0].data, undefined, '事件里不带 base64')
+  assert.equal(done.images[0].mime, 'image/png')
+  assert.ok(done.images[0].id, '图片要有 id')
+  const id = done.images[0].id
+
+  const status = await h.call('council:status')
+  assert.equal(status.session.messages[1].images[0].data, undefined, '状态响应里不带 base64')
+  assert.ok(JSON.stringify(status).length < 1024 * 1024, '状态响应必须低于桥的 1MiB 上限')
+
+  let offset = 0
+  let collected = ''
+  let chunks = 0
+  let last
+  for (let guard = 0; guard < 20; guard += 1) {
+    last = await h.call('council:image', { id, sessionId: status.session.id, offset })
+    assert.ok(JSON.stringify(last).length < 1024 * 1024, '每片都低于 1MiB')
+    collected += last.data
+    chunks += 1
+    if (last.next < 0) break
+    offset = last.next
+  }
+  assert.equal(collected, png)
+  assert.ok(chunks >= 2, '大图应分片返回：' + chunks)
+
+  const file = JSON.parse(await readFile(join(h.dirs.sessions, status.session.id + '.json'), 'utf8'))
+  assert.equal(file.messages[1].images[0].data, png, '磁盘会话保留完整图片')
+  assert.ok(C.toMarkdown(file).includes('data:image/png;base64,' + png.slice(0, 20)), '导出 Markdown 带图片')
+  await h.started.dispose()
+})
+
+test('视频与交互 HTML：事件/状态不带大段内容，面板用 council:asset 分片取回', async () => {
+  const video = 'V'.repeat(300000)
+  const html = '<!DOCTYPE html><html><body><h1>流程图</h1>' + '中'.repeat(240000) + '</body></html>'
+  const adapters = {}
+  for (const id of C.MEMBER_IDS) {
+    adapters[id] = {
+      id,
+      name: C.MEMBER_BY_ID[id].name,
+      async reply() {
+        return {
+          text: '看这里',
+          videos: [{ mime: 'video/mp4', data: video, alt: '视频' }],
+          htmls: [{ kind: 'html', title: '交互流程图', source: html }]
+        }
+      }
+    }
+  }
+  const h = await harness({ buildAdapters: () => adapters })
+  await h.call('council:ask', { memberId: 'doubao', text: '视频和流程图' })
+  await settle(h, 4000)
+
+  const done = h.events.find(e => e.type === 'member-done')
+  assert.equal(done.videos.length, 1)
+  assert.equal(done.videos[0].data, undefined, '事件里不带视频正文')
+  assert.equal(done.htmls.length, 1)
+  assert.equal(done.htmls[0].source, undefined, '事件里不带 HTML 源码')
+  assert.ok(done.htmls[0].size > 200000)
+
+  const status = await h.call('council:status')
+  const msg = status.session.messages[1]
+  assert.equal(msg.videos[0].data, undefined)
+  assert.equal(msg.htmls[0].source, undefined)
+  assert.ok(JSON.stringify(status).length < 1024 * 1024, '状态响应必须低于桥的 1MiB 上限')
+
+  async function fetchAsset(id, kind) {
+    let offset = 0
+    let collected = ''
+    let chunks = 0
+    let last
+    for (let guard = 0; guard < 20; guard += 1) {
+      last = await h.call('council:asset', { id, sessionId: status.session.id, offset })
+      assert.ok(JSON.stringify(last).length < 1024 * 1024, '每片都低于 1MiB')
+      collected += last.data
+      chunks += 1
+      if (last.next < 0) break
+      offset = last.next
+    }
+    assert.equal(last.kind, kind)
+    return { collected, chunks }
+  }
+  const v = await fetchAsset(msg.videos[0].id, 'video')
+  assert.equal(v.collected, video)
+  assert.ok(v.chunks >= 2, '视频应分片：' + v.chunks)
+  const p = await fetchAsset(msg.htmls[0].id, 'html')
+  assert.equal(p.collected, html)
+  assert.ok(p.chunks >= 2, 'HTML 应分片：' + p.chunks)
+
+  const file = JSON.parse(await readFile(join(h.dirs.sessions, status.session.id + '.json'), 'utf8'))
+  assert.equal(file.messages[1].videos[0].data, video, '磁盘保留完整视频')
+  assert.equal(file.messages[1].htmls[0].source, html, '磁盘保留完整 HTML')
+  assert.ok(C.toMarkdown(file).includes('<video controls'))
+  await h.started.dispose()
+})
+
 test('网页模式只驱动被点的那一个标签页，并自动把这家标成已登录', async () => {
   const calls = []
   const h = await harness({

@@ -40,7 +40,9 @@
     probeRunning: false,
     scrollPositions: {},
     renderedSessionId: null,
-    restoringScroll: false
+    restoringScroll: false,
+    images: new Map(),
+    assets: new Map()
   };
 
   /* ------------------------------------------------------------------ *
@@ -1005,7 +1007,7 @@
       copyBtn.setAttribute('aria-label', '复制这条消息');
     } else if (message.error) {
       meta.append(button('重试', 'retry', () => retry(message.from)));
-    } else {
+    } else if (String(message.text || '').trim()) {
       meta.append(button('', 'copy', () => copyText(message.text)));
       const copyBtn = meta.lastChild;
       copyBtn.append(icon('copy', 11));
@@ -1021,11 +1023,231 @@
       wrap.append(el('div', message.text, 'bubble'));
     } else {
       const bubble = el('div', undefined, 'bubble');
-      bubble.append(renderMarkdown(message.text));
+      const text = String(message.text || '');
+      if (text.trim()) bubble.append(renderMarkdown(text));
+      if (Array.isArray(message.images) && message.images.length) {
+        bubble.append(imageGallery(message.images, message));
+      }
+      if (Array.isArray(message.videos) && message.videos.length) {
+        bubble.append(videoGallery(message.videos, message));
+      }
+      if (Array.isArray(message.htmls) && message.htmls.length) {
+        bubble.append(htmlArtifacts(message.htmls, message));
+      }
       wrap.append(bubble);
     }
     row.append(avatar, wrap);
     return row;
+  }
+
+  async function requestImage(image, key) {
+    const sessionId = ui.session && ui.session.id;
+    try {
+      let offset = 0;
+      let data = '';
+      let mime = image.mime || 'image/png';
+      for (let i = 0; i < 128; i += 1) {
+        const res = await bridge.request('council:image', { id: image.id, sessionId, offset });
+        if (!res || res.error) throw new Error((res && res.error) || '读取失败');
+        if (res.mime) mime = res.mime;
+        data += String(res.data || '');
+        if (res.next === undefined || res.next === null || res.next < 0) break;
+        offset = Number(res.next) || 0;
+      }
+      if (!data) throw new Error('图片为空');
+      ui.images.set(key, { url: 'data:' + mime + ';base64,' + data });
+    } catch (err) {
+      ui.images.set(key, { error: C.errorText(err) });
+    }
+    render();
+  }
+
+  function imageGallery(images, message) {
+    const box = el('div', undefined, 'msg-images');
+    images.forEach((image, index) => {
+      const mime = String((image && image.mime) || 'image/png');
+      if (!/^image\/(png|jpeg|webp|gif)$/.test(mime)) return;
+      const alt = (image && image.alt) || 'AI 生成的图片';
+      const data = String((image && image.data) || '');
+      const key = String((image && image.id) || ((message && message.id) || '') + ':' + index);
+      let src = '';
+      if (data) src = 'data:' + mime + ';base64,' + data;
+      else if (image && image.id) {
+        const cached = ui.images.get(key);
+        if (cached && cached.url) src = cached.url;
+        else if (!cached) {
+          ui.images.set(key, { loading: true });
+          requestImage(image, key);
+        }
+      }
+      if (!src) {
+        const cached = ui.images.get(key);
+        if (cached && cached.error) box.append(el('div', '图片加载失败：' + cached.error, 'msg-img-pending error'));
+        else box.append(el('div', '图片加载中…', 'msg-img-pending'));
+        return;
+      }
+      const img = el('img', undefined, 'msg-img');
+      img.src = src;
+      img.alt = alt;
+      img.title = '点击放大查看';
+      img.onclick = () => openImagePreview(src, img.alt);
+      box.append(img);
+    });
+    return box;
+  }
+
+  async function requestAsset(kind, artifact, key) {
+    const sessionId = ui.session && ui.session.id;
+    try {
+      let offset = 0;
+      let data = '';
+      let mime = artifact.mime || (kind === 'video' ? 'video/mp4' : 'image/png');
+      let title = artifact.title || '';
+      for (let i = 0; i < 512; i += 1) {
+        const res = await bridge.request('council:asset', { id: artifact.id, sessionId, offset });
+        if (!res || res.error) throw new Error((res && res.error) || '读取失败');
+        if (res.mime) mime = res.mime;
+        if (res.title) title = res.title;
+        data += String(res.data || '');
+        if (res.next === undefined || res.next === null || res.next < 0) break;
+        offset = Number(res.next) || 0;
+      }
+      if (!data) throw new Error(kind === 'html' ? 'HTML 为空' : '媒体为空');
+      if (kind === 'html') ui.assets.set(key, { text: data, title });
+      else ui.assets.set(key, { url: 'data:' + mime + ';base64,' + data });
+    } catch (err) {
+      ui.assets.set(key, { error: C.errorText(err) });
+    }
+    render();
+  }
+
+  function videoGallery(videos, message) {
+    const box = el('div', undefined, 'msg-videos');
+    videos.forEach((video, index) => {
+      const mime = String((video && video.mime) || 'video/mp4');
+      if (!/^video\/(mp4|webm|quicktime|ogg)$/.test(mime)) return;
+      const data = String((video && video.data) || '');
+      const key = String((video && video.id) || ((message && message.id) || '') + ':v' + index);
+      let src = '';
+      if (data) src = 'data:' + mime + ';base64,' + data;
+      else if (video && video.id) {
+        const cached = ui.assets.get(key);
+        if (cached && cached.url) src = cached.url;
+        else if (!cached) {
+          ui.assets.set(key, { loading: true });
+          requestAsset('video', video, key);
+        }
+      }
+      if (!src) {
+        const cached = ui.assets.get(key);
+        if (cached && cached.error) box.append(el('div', '视频加载失败：' + cached.error, 'msg-asset-pending error'));
+        else box.append(el('div', '视频加载中…', 'msg-asset-pending'));
+        return;
+      }
+      const node = el('video', undefined, 'msg-video');
+      node.controls = true;
+      node.playsInline = true;
+      node.preload = 'metadata';
+      node.src = src;
+      if (video && video.alt) node.title = video.alt;
+      box.append(node);
+    });
+    return box;
+  }
+
+  function htmlArtifacts(htmls, message) {
+    const box = el('div', undefined, 'msg-htmls');
+    htmls.forEach((artifact, index) => {
+      if (!artifact || String(artifact.kind || 'html') !== 'html') return;
+      const key = String((artifact && artifact.id) || ((message && message.id) || '') + ':h' + index);
+      let source = String((artifact && artifact.source) || '');
+      let title = (artifact && artifact.title) || '交互式 HTML';
+      if (!source && artifact && artifact.id) {
+        const cached = ui.assets.get(key);
+        if (cached && cached.text) {
+          source = cached.text;
+          title = cached.title || title;
+        } else if (!cached) {
+          ui.assets.set(key, { loading: true });
+          requestAsset('html', artifact, key);
+        }
+      }
+      const card = el('div', undefined, 'msg-html');
+      const head = el('div', undefined, 'msg-html-head');
+      head.append(el('span', title, 'msg-html-title'));
+      if (source) {
+        const expand = button('放大', 'msg-html-expand', () => openHtmlPreview(source, title));
+        expand.title = '放大预览';
+        head.append(expand);
+      }
+      card.append(head);
+      if (!source) {
+        const cached = ui.assets.get(key);
+        if (cached && cached.error) card.append(el('div', '预览加载失败：' + cached.error, 'msg-asset-pending error'));
+        else card.append(el('div', '交互预览加载中…', 'msg-asset-pending'));
+        box.append(card);
+        return;
+      }
+      // 必须沙箱隔离：不授予 allow-same-origin，避免 AI 生成的脚本碰到面板 DOM 和桥
+      const frame = el('iframe', undefined, 'msg-html-frame');
+      frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-downloads allow-pointer-lock allow-popups');
+      frame.setAttribute('referrerpolicy', 'no-referrer');
+      frame.setAttribute('title', title);
+      frame.srcdoc = source;
+      card.append(frame);
+      box.append(card);
+    });
+    return box;
+  }
+
+  function openHtmlPreview(source, title) {
+    const overlay = el('div', undefined, 'html-preview');
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-label', title || '交互预览');
+    const box = el('div', undefined, 'html-preview-box');
+    const head = el('div', undefined, 'html-preview-head');
+    head.append(el('span', title || '交互式 HTML', 'html-preview-title'));
+    const closeBtn = button('关闭', 'html-preview-close', () => close());
+    head.append(closeBtn);
+    const frame = el('iframe', undefined, 'html-preview-frame');
+    frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-downloads allow-pointer-lock allow-popups');
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    frame.setAttribute('title', title || '交互式 HTML');
+    frame.srcdoc = source;
+    box.append(head, frame);
+    const close = () => {
+      document.removeEventListener('keydown', onKey);
+      overlay.remove();
+    };
+    const onKey = event => {
+      if (event.key === 'Escape') close();
+    };
+    overlay.onclick = event => {
+      if (event.target === overlay) close();
+    };
+    document.addEventListener('keydown', onKey);
+    overlay.append(box);
+    document.body.append(overlay);
+  }
+
+  function openImagePreview(src, alt) {
+    const overlay = el('div', undefined, 'img-preview');
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-label', alt || '图片预览');
+    const img = el('img');
+    img.src = src;
+    img.alt = alt || '';
+    const close = () => {
+      document.removeEventListener('keydown', onKey);
+      overlay.remove();
+    };
+    const onKey = event => {
+      if (event.key === 'Escape') close();
+    };
+    overlay.onclick = close;
+    document.addEventListener('keydown', onKey);
+    overlay.append(img);
+    document.body.append(overlay);
   }
 
   function typingRow(memberId) {
@@ -1747,15 +1969,27 @@
           const exists = event.messageId && ui.session.messages.some(m => m.id === event.messageId);
           if (!exists) {
             const text = event.type === 'member-done' ? event.text : event.error;
+            const images = event.type === 'member-done' && Array.isArray(event.images) ? event.images : [];
+            const videos = event.type === 'member-done' && Array.isArray(event.videos) ? event.videos : [];
+            const htmls = event.type === 'member-done' && Array.isArray(event.htmls) ? event.htmls : [];
             const last = ui.session.messages[ui.session.messages.length - 1];
             const same = last && last.role === 'assistant' && last.from === event.member && last.round === event.round;
             if (same) {
               last.text = text;
               last.error = event.type === 'member-error';
+              if (images.length) last.images = images;
+              else delete last.images;
+              if (videos.length) last.videos = videos;
+              else delete last.videos;
+              if (htmls.length) last.htmls = htmls;
+              else delete last.htmls;
             } else {
               C.addAssistant(ui.session, event.member, text, {
                 round: event.round,
-                error: event.type === 'member-error'
+                error: event.type === 'member-error',
+                images,
+                videos,
+                htmls
               });
             }
           }

@@ -94,6 +94,93 @@
     return String(raw).split('\n')[0].slice(0, 300) || '未知错误';
   }
 
+  /* 回复里的图片只接受 png/jpeg/webp/gif 的 base64 data，最多 4 张，单张不超过 8MB */
+  const IMAGE_MIME = /^image\/(png|jpeg|webp|gif)$/;
+  function sanitizeImages(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const item of list) {
+      if (!item) continue;
+      let mime = String(item.mime || '').toLowerCase();
+      let data = String(item.data || '');
+      if (!mime && typeof item.dataUrl === 'string') {
+        const m = /^data:(image\/[a-z0-9.+-]+);base64,(.*)$/i.exec(item.dataUrl.trim());
+        if (!m) continue;
+        mime = m[1].toLowerCase().replace('image/jpg', 'image/jpeg');
+        data = m[2];
+      }
+      if (mime === 'image/jpg') mime = 'image/jpeg';
+      data = data.replace(/\s+/g, '');
+      if (!IMAGE_MIME.test(mime) || !data || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) continue;
+      if (data.length > 11 * 1024 * 1024) continue;
+      const img = { id: item.id ? String(item.id).slice(0, 64) : nextId('i'), mime, data };
+      if (item.alt) img.alt = String(item.alt).slice(0, 200);
+      out.push(img);
+      if (out.length >= 4) break;
+    }
+    return out;
+  }
+
+  /* 回复里的视频只接受 mp4/webm/quicktime/ogg 的 base64 data，最多 2 个，单个不超过 24MB */
+  const VIDEO_MIME = /^video\/(mp4|webm|quicktime|ogg)$/;
+  function sanitizeVideos(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const item of list) {
+      if (!item) continue;
+      let mime = String(item.mime || '').toLowerCase();
+      let data = String(item.data || '');
+      if (!mime && typeof item.dataUrl === 'string') {
+        const m = /^data:(video\/[a-z0-9.+-]+);base64,(.*)$/i.exec(item.dataUrl.trim());
+        if (!m) continue;
+        mime = m[1].toLowerCase();
+        data = m[2];
+      }
+      data = data.replace(/\s+/g, '');
+      if (!VIDEO_MIME.test(mime) || !data || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) continue;
+      if (data.length > 32 * 1024 * 1024) continue;
+      const video = { id: item.id ? String(item.id).slice(0, 64) : nextId('v'), mime, data };
+      if (item.alt) video.alt = String(item.alt).slice(0, 200);
+      out.push(video);
+      if (out.length >= 2) break;
+    }
+    return out;
+  }
+
+  /* 交互式 HTML 产物（Gemini inline-preview、豆包/ChatGPT 的 HTML 代码块），最多 3 个，单个不超过 600KB 字符 */
+  function sanitizeHtmls(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const kind = String(item.kind || 'html').toLowerCase();
+      if (kind !== 'html') continue;
+      const source = String(item.source || '');
+      if (!source.trim() || source.length > 600 * 1024) continue;
+      out.push({
+        id: item.id ? String(item.id).slice(0, 64) : nextId('h'),
+        kind: 'html',
+        title: String(item.title || '交互式 HTML').slice(0, 120),
+        source
+      });
+      if (out.length >= 3) break;
+    }
+    return out;
+  }
+
+  /* 适配器可以返回纯文本，也可以返回 { text, images, videos, htmls } */
+  function normalizeReply(value) {
+    if (value && typeof value === 'object') {
+      return {
+        text: String(value.text == null ? '' : value.text),
+        images: sanitizeImages(value.images),
+        videos: sanitizeVideos(value.videos),
+        htmls: sanitizeHtmls(value.htmls)
+      };
+    }
+    return { text: String(value == null ? '' : value), images: [], videos: [], htmls: [] };
+  }
+
   function memberOf(id) {
     const m = MEMBER_BY_ID[id];
     if (!m) throw new Error('未知的 AI 成员：' + id);
@@ -157,6 +244,12 @@
     if (o.error === true) msg.error = true;
     if (o.retry === true) msg.retry = true;
     if (o.replyTo) msg.replyTo = o.replyTo;
+    const images = sanitizeImages(o.images);
+    if (images.length && o.error !== true) msg.images = images;
+    const videos = sanitizeVideos(o.videos);
+    if (videos.length && o.error !== true) msg.videos = videos;
+    const htmls = sanitizeHtmls(o.htmls);
+    if (htmls.length && o.error !== true) msg.htmls = htmls;
     return msg;
   }
 
@@ -184,7 +277,14 @@
     for (const msg of session.messages) {
       if (Number(msg.round) !== Number(round)) continue;
       if (msg.role !== 'assistant' || msg.error) continue;
-      out[msg.from] = msg.text;
+      const images = Array.isArray(msg.images) ? msg.images.length : 0;
+      const videos = Array.isArray(msg.videos) ? msg.videos.length : 0;
+      const htmls = Array.isArray(msg.htmls) ? msg.htmls.length : 0;
+      const parts = [];
+      if (images) parts.push('（回复了 ' + images + ' 张图片）');
+      if (videos) parts.push('（回复了 ' + videos + ' 个视频）');
+      if (htmls) parts.push('（包含 ' + htmls + ' 个交互预览）');
+      out[msg.from] = msg.text || parts.join('');
     }
     return out;
   }
@@ -485,6 +585,25 @@
       lines.push('');
       lines.push(msg.error ? '> 失败：' + msg.text : msg.text);
       lines.push('');
+      for (const img of Array.isArray(msg.images) ? msg.images : []) {
+        if (!img || !img.mime || !img.data) continue;
+        lines.push('![' + (img.alt || name + ' 生成的图片') + '](data:' + img.mime + ';base64,' + img.data + ')');
+        lines.push('');
+      }
+      for (const video of Array.isArray(msg.videos) ? msg.videos : []) {
+        if (!video || !video.mime || !video.data) continue;
+        lines.push('<video controls src="data:' + video.mime + ';base64,' + video.data + '"></video>');
+        lines.push('');
+      }
+      for (const html of Array.isArray(msg.htmls) ? msg.htmls : []) {
+        if (!html || !html.source) continue;
+        lines.push('**交互预览：' + (html.title || '交互式 HTML') + '**');
+        lines.push('');
+        lines.push('```html');
+        lines.push(html.source);
+        lines.push('```');
+        lines.push('');
+      }
     }
 
     if (session.summary) {
@@ -600,10 +719,10 @@
   }
 
   async function callMember(adapter, prompt, ctx) {
-    const text = await adapter.reply([{ role: 'user', content: prompt }], ctx);
-    const clean = String(text == null ? '' : text).trim();
-    if (!clean) throw new Error('回复为空');
-    return clean;
+    const reply = normalizeReply(await adapter.reply([{ role: 'user', content: prompt }], ctx));
+    const text = reply.text.trim();
+    if (!text && !reply.images.length && !reply.videos.length && !reply.htmls.length) throw new Error('回复为空');
+    return { text, images: reply.images, videos: reply.videos, htmls: reply.htmls };
   }
 
   /*
@@ -668,10 +787,30 @@
         emit({ type: 'stopped', round });
         return { stopped: true, round, member: memberId };
       }
-      const saved = addAssistant(session, memberId, answer, { round, replyTo: message ? message.id : '' });
-      emit(Object.assign({ type: 'member-done', text: answer }, meta));
+      const saved = addAssistant(session, memberId, answer.text, {
+        round,
+        replyTo: message ? message.id : '',
+        images: answer.images,
+        videos: answer.videos,
+        htmls: answer.htmls
+      });
+      emit(
+        Object.assign(
+          { type: 'member-done', text: answer.text, images: answer.images, videos: answer.videos, htmls: answer.htmls },
+          meta
+        )
+      );
       emit({ type: 'done', round, member: memberId, ok: true });
-      return { member: memberId, round, text: answer, message, answer: saved };
+      return {
+        member: memberId,
+        round,
+        text: answer.text,
+        images: answer.images,
+        videos: answer.videos,
+        htmls: answer.htmls,
+        message,
+        answer: saved
+      };
     } catch (err) {
       if (aborted(signal)) {
         emit({ type: 'stopped', round });
@@ -756,13 +895,14 @@
       if (aborted(signal)) throw abortError();
       emit({ type: 'summary-start', member: member.id, name: member.name });
       try {
-        const text = await callMember(adapters[member.id], summaryPrompt(session), {
+        const reply = await callMember(adapters[member.id], summaryPrompt(session), {
           round: currentRound(session),
           member: member.id,
           session,
           signal,
           summary: true
         });
+        const text = reply.text;
         session.summary = text;
         session.summaryBy = member.id;
         session.summaryAt = nowIso();
@@ -867,6 +1007,7 @@
     parseMentions,
     promptFor,
     sanitizeForHandoff,
+    normalizeReply,
     transcriptForSummary,
     summaryPrompt,
     summarySections,

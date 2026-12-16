@@ -378,6 +378,83 @@ try {
   check(histAfter === histBefore - 1, '历史删除按钮可用：' + histBefore + ' → ' + histAfter);
   await run(['eval', '--page', page, '--expression', 'document.getElementById("backdrop").click(); "ok"']);
 
+  // 图片回复：面板渲染 data URL 图片，可点击放大/关闭
+  await run(['click', '--page', page, '--selector', '#btn-new']);
+  await wait(350);
+  const imageRender = await evalOn(`(async () => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const session = window.Council.createSession({ title: '图片测试' });
+    session.messages.push({
+      id: 'm-img-1', ts: Date.now(), role: 'assistant', from: 'gemini', to: 'gemini', text: '', round: 1,
+      images: [{ mime: 'image/png', data: png, alt: '已生成图像 1' }]
+    });
+    window.__council.applyEvent({ type: 'state', session, status: {} });
+    await new Promise(r => setTimeout(r, 250));
+    let img = document.querySelector('.msg-images img.msg-img');
+    for (let i = 0; i < 20 && img && !(img.complete && img.naturalWidth > 0); i += 1) {
+      await new Promise(r => setTimeout(r, 100));
+      img = document.querySelector('.msg-images img.msg-img');
+    }
+    const copy = document.querySelector('.msg:not(.right) .meta .copy');
+    return JSON.stringify({
+      count: document.querySelectorAll('.msg-images img.msg-img').length,
+      ok: img ? !!(img.complete && img.naturalWidth === 1) : false,
+      src: img ? img.getAttribute('src').slice(0, 22) : '',
+      zoom: img ? getComputedStyle(img).cursor : '',
+      copy: !!copy,
+      alt: img ? img.alt : ''
+    });
+  })()`);
+  check(
+    imageRender && imageRender.count === 1 && imageRender.ok && imageRender.src.startsWith('data:image/png;base64,') &&
+      imageRender.zoom === 'zoom-in' && imageRender.copy === false && imageRender.alt === '已生成图像 1',
+    '图片回复渲染成可放大的图片，纯图片回复不显示无效的复制按钮：' + JSON.stringify(imageRender)
+  );
+  await run(['click', '--page', page, '--selector', '.msg-images img.msg-img']);
+  await wait(150);
+  check((await count('.img-preview img')) === 1, '点击图片打开大图预览');
+  await run(['eval', '--page', page, '--expression', 'document.querySelector(".img-preview").click(); "ok"']);
+  await wait(100);
+  check((await count('.img-preview')) === 0, '点击遮罩关闭大图预览');
+
+  // 视频与交互 HTML 回复：视频可播放控件、HTML 沙箱预览可放大/关闭
+  const richRender = await evalOn(`(async () => {
+    const session = window.Council.createSession({ title: '富媒体测试' });
+    const html = '<!DOCTYPE html><html><body><h1 id="t">太阳系预览</h1><script>document.getElementById("t").setAttribute("data-js", "1")</script></body></html>';
+    session.messages.push({
+      id: 'm-rich-1', ts: Date.now(), role: 'assistant', from: 'doubao', to: 'doubao', text: '', round: 1,
+      videos: [{ id: 'v1', mime: 'video/mp4', data: 'AAAA' }],
+      htmls: [{ id: 'h1', kind: 'html', title: '3D 太阳系', source: html }]
+    });
+    window.__council.applyEvent({ type: 'state', session, status: {} });
+    await new Promise(r => setTimeout(r, 500));
+    const video = document.querySelector('.msg-videos video.msg-video');
+    const frame = document.querySelector('.msg-htmls iframe.msg-html-frame');
+    return JSON.stringify({
+      video: !!video,
+      controls: video ? video.controls : false,
+      videoSrc: video ? (video.getAttribute('src') || '').slice(0, 22) : '',
+      frame: !!frame,
+      sandbox: frame ? frame.getAttribute('sandbox') || '' : '',
+      srcdoc: frame ? (frame.getAttribute('srcdoc') || '') : '',
+      title: (document.querySelector('.msg-html-title') || {}).textContent || '',
+      expand: !!document.querySelector('.msg-html-expand'),
+      copy: !!document.querySelector('.msg:not(.right) .meta .copy')
+    });
+  })()`);
+  check(
+    richRender && richRender.video && richRender.controls && richRender.videoSrc.startsWith('data:video/mp4;base64,') &&
+      richRender.frame && /allow-scripts/.test(richRender.sandbox) && !/allow-same-origin/.test(richRender.sandbox) &&
+      richRender.srcdoc.includes('太阳系预览') && richRender.title === '3D 太阳系' && richRender.expand && richRender.copy === false,
+    '视频与交互 HTML 渲染成可播放/沙箱预览，纯富媒体回复不显示复制按钮：' + JSON.stringify(richRender).slice(0, 300)
+  );
+  await run(['click', '--page', page, '--selector', '.msg-html-expand']);
+  await wait(150);
+  check((await count('.html-preview iframe.html-preview-frame')) === 1, '点击放大打开 HTML 全屏预览');
+  await run(['eval', '--page', page, '--expression', 'document.querySelector(".html-preview-close").click(); "ok"']);
+  await wait(100);
+  check((await count('.html-preview')) === 0, '点击关闭退出 HTML 全屏预览');
+
   // 控制台报错
   const consoleOut = await run(['console', '--page', page, '--limit', '50']).catch(() => ({ messages: [] }));
   const errors = (consoleOut.messages || []).filter(m => m && (m.level === 'error' || String(m.type) === 'error'));

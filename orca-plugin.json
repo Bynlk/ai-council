@@ -2,10 +2,9 @@
   "manifestVersion": 2,
   "execution": "trusted-worker",
   "id": "ai-council",
-  "publisher": "diqibadao",
   "name": "AI Council",
-  "version": "0.4.0",
-  "description": "Point-and-ask multi-AI council: send each question to one assistant at a time, carry prior answers anonymously when switching, and copy rich Markdown replies. Uses Orca's built-in browser or official APIs.",
+  "version": "0.5.0",
+  "description": "Point-and-ask multi-AI council: send each question to one assistant at a time, carry prior answers anonymously, render generated images, videos and sandboxed interactive HTML previews, and copy rich Markdown replies. Uses Orca's built-in browser or official APIs.",
   "engines": {
     "orca": ">=1.4.291"
   },

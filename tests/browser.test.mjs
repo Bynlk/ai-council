@@ -261,6 +261,170 @@ test('适配器把失败翻译成中文错误，成功时返回纯文本', async
   await assert.rejects(() => blocked.adapter('chip').reply([{ role: 'user', content: '问题' }]), /没登录/)
 })
 
+test('生图回复：新回复节点里的图片加载完成后抓成 data URL 返回，不判超时', async () => {
+  let statePhase = 0
+  const captureCalls = []
+  const { runner } = fakeCli({
+    tabs: [{ browserPageId: 'p1', url: 'https://chip.example/chat' }],
+    eval: args => {
+      const expr = args[args.indexOf('--expression') + 1] || ''
+      if (expr.includes('FileReader')) {
+        captureCalls.push(expr)
+        return [{ ok: true, data: 'data:image/png;base64,iVBORw0KGgo=' }]
+      }
+      statePhase += 1
+      if (statePhase === 1) {
+        return { url: 'u', loggedIn: true, inputSel: '#input', blocks: [{ text: '旧回答', images: [] }] }
+      }
+      if (statePhase === 2) {
+        return { url: 'u', busy: true, blocks: [{ text: '旧回答', images: [] }, { text: '正在创建图像 10%', images: [] }] }
+      }
+      if (statePhase === 3) {
+        return { url: 'u', busy: true, blocks: [{ text: '旧回答', images: [] }, { text: '', images: [] }] }
+      }
+      if (statePhase === 4) {
+        return {
+          url: 'u',
+          busy: true,
+          blocks: [{ text: '旧回答', images: [] }, { text: '', images: [{ src: 'blob:fish', alt: '已生成图像 1', loaded: false }] }]
+        }
+      }
+      return {
+        url: 'u',
+        busy: false,
+        blocks: [{ text: '旧回答', images: [] }, { text: '', images: [{ src: 'blob:fish', alt: '已生成图像 1', loaded: true }] }]
+      }
+    }
+  })
+  const browser = browserWith(runner)
+  const result = await browser.send('chip', '画一条鱼')
+  assert.equal(result.status, 'ok')
+  assert.equal(result.text, '')
+  assert.deepEqual(result.images, [{ mime: 'image/png', data: 'iVBORw0KGgo=', alt: '已生成图像 1' }])
+  assert.equal(captureCalls.length, 1, '只抓一次图')
+  assert.ok(captureCalls[0].includes('blob:fish'), '抓取脚本要带上图片地址')
+})
+
+test('生图回复：图片加载完且稳定后由适配器返回 { text, images }', async () => {
+  let statePhase = 0
+  const { runner } = fakeCli({
+    tabs: [{ browserPageId: 'p1', url: 'https://chip.example/chat' }],
+    eval: args => {
+      const expr = args[args.indexOf('--expression') + 1] || ''
+      if (expr.includes('FileReader')) return [{ ok: true, data: 'data:image/png;base64,iVBORw0KGgo=' }]
+      statePhase += 1
+      if (statePhase === 1) return { url: 'u', inputSel: '#input', answers: [] }
+      return { url: 'u', busy: false, blocks: [{ text: '', images: [{ src: 'blob:p', loaded: true }] }] }
+    }
+  })
+  const browser = new OrcaBrowser({ configs: { ...CONFIG, chatgpt: { ...CONFIG.chip, id: 'chatgpt', name: 'ChatGPT' } }, run: runner, settleMs: 1, pollMs: 20 })
+  const reply = await browser.adapter('chatgpt').reply([{ role: 'user', content: '画图' }])
+  assert.deepEqual(reply, { text: '', images: [{ mime: 'image/png', data: 'iVBORw0KGgo=', alt: '' }] })
+})
+
+test('页面脚本识别视频与交互预览，并跳过视频封面图', () => {
+  const script = pageScript(CONFIG.chip)
+  const answer = {
+    innerText: '说明文字',
+    getBoundingClientRect: () => ({ width: 300, height: 200 }),
+    querySelectorAll: sel => {
+      if (sel === 'img') {
+        return [{ currentSrc: 'https://cdn.example/cover.jpg', src: '', alt: '', naturalWidth: 640, naturalHeight: 360, complete: true, getBoundingClientRect: () => ({ width: 300, height: 170 }), closest: s => (String(s).includes('xgplayer') ? {} : null) }]
+      }
+      if (sel === 'video') {
+        return [{ currentSrc: 'https://cdn.example/a.mp4', src: '', poster: '', videoWidth: 1280, videoHeight: 720, readyState: 2, getBoundingClientRect: () => ({ width: 300, height: 170 }) }]
+      }
+      if (sel === 'inline-preview') {
+        return [{ innerText: '横向登录流程图\n代码\n预览\n导出', querySelectorAll: () => [], querySelector: () => null }]
+      }
+      return []
+    }
+  }
+  const doc = {
+    title: '',
+    querySelectorAll: sel => (sel === '#answer' ? [answer] : []),
+    querySelector: () => null
+  }
+  const run = new Function('document', 'location', 'getComputedStyle', 'return ' + script)
+  const state = JSON.parse(run(doc, { href: 'https://chip.example/chat' }, () => ({ visibility: 'visible', display: 'block', opacity: '1' })))
+  assert.equal(state.blocks.length, 1)
+  assert.equal(state.blocks[0].images.length, 0, '视频封面图不算独立图片')
+  assert.equal(state.blocks[0].videos.length, 1)
+  assert.equal(state.blocks[0].videos[0].src, 'https://cdn.example/a.mp4')
+  assert.deepEqual(state.blocks[0].previews, [{ kind: 'html', title: '横向登录流程图' }])
+})
+
+test('富媒体回复：适配器返回视频与交互 HTML，图片与既有字段保持兼容', async () => {
+  let phase = 0
+  const { runner } = fakeCli({
+    tabs: [{ browserPageId: 'p1', url: 'https://chip.example/chat' }],
+    eval: args => {
+      const expr = args[args.indexOf('--expression') + 1] || ''
+      if (expr.includes('window.monaco')) {
+        return [{ kind: 'html', title: '登录流程图', source: '<!DOCTYPE html><html><body>流程图</body></html>' }]
+      }
+      phase += 1
+      if (phase === 1) return { url: 'u', inputSel: '#input', answers: [] }
+      return {
+        url: 'u',
+        busy: false,
+        blocks: [{
+          text: '说明',
+          images: [],
+          videos: [{ src: 'data:video/mp4;base64,AAAA', loaded: true }],
+          previews: [{ kind: 'html', title: '登录流程图' }]
+        }]
+      }
+    }
+  })
+  const browser = new OrcaBrowser({ configs: { ...CONFIG, chatgpt: { ...CONFIG.chip, id: 'chatgpt', name: 'ChatGPT' } }, run: runner, settleMs: 1, pollMs: 20 })
+  const reply = await browser.adapter('chatgpt').reply([{ role: 'user', content: '做流程图' }])
+  assert.deepEqual(reply.videos, [{ mime: 'video/mp4', data: 'AAAA', alt: '' }])
+  assert.equal(reply.htmls.length, 1)
+  assert.equal(reply.htmls[0].title, '登录流程图')
+  assert.ok(reply.htmls[0].source.includes('流程图'))
+  assert.equal(reply.images, undefined)
+})
+
+test('异步视频：先回「生成好后主动发送」中间提示时继续等，直到视频真正到达', async () => {
+  let phase = 0
+  const pending = '本次使用 Seedance 2.0 Mini 生成，大约需要 1-3 分钟。视频生成好后，我会主动发送给你。'
+  const { runner } = fakeCli({
+    tabs: [{ browserPageId: 'p1', url: 'https://chip.example/chat' }],
+    eval: args => {
+      const expr = args[args.indexOf('--expression') + 1] || ''
+      if (expr.includes('window.monaco')) return []
+      phase += 1
+      if (phase === 1) return { url: 'u', inputSel: '#input', answers: [] }
+      if (phase <= 3) {
+        return { url: 'u', busy: false, blocks: [{ text: '旧回答', images: [] }, { text: '我将为你生成一段 5 秒的夕阳海浪视频。', images: [], videos: [], previews: [] }] }
+      }
+      if (phase <= 6) {
+        return { url: 'u', busy: false, blocks: [{ text: '旧回答', images: [] }, { text: pending, images: [], videos: [], previews: [] }] }
+      }
+      return {
+        url: 'u',
+        busy: false,
+        blocks: [
+          { text: '旧回答', images: [] },
+          { text: pending, images: [], videos: [], previews: [] },
+          {
+            text: '你的视频生成好了。',
+            images: [],
+            videos: [{ src: 'data:video/mp4;base64,AAAA', loaded: true }],
+            previews: []
+          }
+        ]
+      }
+    }
+  })
+  const browser = new OrcaBrowser({ configs: { ...CONFIG, doubao: { ...CONFIG.chip, id: 'doubao', name: '豆包' } }, run: runner, settleMs: 1, pollMs: 20 })
+  const reply = await browser.adapter('doubao').reply([{ role: 'user', content: '确认' }])
+  assert.equal(reply.text, '你的视频生成好了。')
+  assert.deepEqual(reply.videos, [{ mime: 'video/mp4', data: 'AAAA', alt: '' }])
+  assert.ok(phase >= 7, '应该在流式半句和中间提示之后继续轮询到视频出现：' + phase)
+})
+
 test('samePage 只认同源且同路径前缀', () => {
   assert.equal(samePage('https://gemini.google.com/app/abc', 'https://gemini.google.com/'), true)
   assert.equal(samePage('https://chatgpt.com/c/1', 'https://chatgpt.com/'), true)

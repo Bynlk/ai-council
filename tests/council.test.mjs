@@ -209,6 +209,58 @@ test('重试补回同一条回答，不重复提问、不换轮次', async () =>
   assert.ok(events.some(e => e.type === 'member-done' && e.retry))
 })
 
+test('图片回复：空文本加图片也算有效回答，图片存进消息并随事件带出', async () => {
+  const session = C.createSession({ title: '画图' })
+  const { adapters } = recorder({
+    chatgpt: { text: '', images: [{ mime: 'image/png', data: 'iVBORw0KGgo=', alt: '已生成图像 1' }] }
+  })
+  const { result, events } = await ask(session, adapters, 'chatgpt', '画一条深海小鱼')
+  assert.equal(result.error, undefined)
+  assert.equal(result.text, '')
+  assert.equal(session.messages.length, 2)
+  const imgs = session.messages[1].images
+  assert.equal(imgs.length, 1)
+  assert.ok(imgs[0].id, '每张图片要有稳定 id，方便面板分片取图')
+  assert.equal(imgs[0].mime, 'image/png')
+  assert.equal(imgs[0].data, 'iVBORw0KGgo=')
+  assert.equal(imgs[0].alt, '已生成图像 1')
+  const done = events.find(e => e.type === 'member-done')
+  assert.equal(done.images.length, 1)
+  assert.equal(done.images[0].mime, 'image/png')
+})
+
+test('非法图片数据被丢掉；只有非法图片没有文本时仍按空回复报错', async () => {
+  const session = C.createSession({ title: '过滤' })
+  const { adapters } = recorder({
+    chatgpt: {
+      text: '看图',
+      images: [
+        { mime: 'text/html', data: 'PGh0bWw+' },
+        { mime: 'image/png', data: '不是 base64' },
+        { mime: 'image/jpeg', data: 'iVBORw0KGgo=' }
+      ]
+    }
+  })
+  await ask(session, adapters, 'chatgpt', '看图')
+  assert.equal(session.messages[1].images.length, 1)
+  assert.equal(session.messages[1].images[0].mime, 'image/jpeg')
+  assert.equal(session.messages[1].images[0].data, 'iVBORw0KGgo=')
+
+  const bad = C.createSession({ title: '坏图' })
+  const { adapters: badAdapters } = recorder({
+    chatgpt: { text: '  ', images: [{ mime: 'image/svg+xml', data: 'PHN2Zz4=' }] }
+  })
+  const { result } = await ask(bad, badAdapters, 'chatgpt', '画图')
+  assert.equal(result.error, '回复为空')
+})
+
+test('导出 Markdown 带上图片 data URL', async () => {
+  const session = C.createSession({ title: '带图' })
+  C.addAssistant(session, 'chatgpt', '', { round: 1, images: [{ mime: 'image/png', data: 'iVBORw0KGgo=' }] })
+  const md = C.toMarkdown(session)
+  assert.ok(md.includes('![ChatGPT 生成的图片](data:image/png;base64,iVBORw0KGgo=)'))
+})
+
 test('只记录我说的：进讨论记录，但不调用任何 AI', async () => {
   const session = C.createSession({ title: '插话' })
   const { calls, adapters } = recorder()
@@ -320,6 +372,45 @@ test('旧会话（有 round/muted/轮数设置）还能读出统计，不会崩'
   assert.deepEqual(C.activeMembers(legacy), ['chatgpt', 'gemini'])
   assert.ok(C.toMarkdown(legacy).includes('乙'))
   assert.equal(C.preselect(legacy), null, '旧会话没有预选，必须先手动选一家')
+})
+
+test('视频与交互 HTML 回复：清洗、入库、事件、导出都支持', async () => {
+  const video = 'V'.repeat(120000)
+  const html = '<!DOCTYPE html><html><body><h1>3D 太阳系</h1></body></html>'
+  const clean = C.normalizeReply({
+    text: '看视频和预览',
+    videos: [{ mime: 'video/mp4', data: video }, { mime: 'text/plain', data: 'bad' }, { mime: 'video/webm', data: 'not base64!' }],
+    htmls: [{ kind: 'html', title: '3D 太阳系', source: html }, { kind: 'markdown', source: '# x' }]
+  })
+  assert.equal(clean.videos.length, 1)
+  assert.ok(clean.videos[0].id)
+  assert.equal(clean.htmls.length, 1)
+  assert.equal(clean.htmls[0].title, '3D 太阳系')
+
+  const session = C.createSession({ title: '富媒体' })
+  const adapters = {
+    chatgpt: {
+      id: 'chatgpt',
+      name: 'ChatGPT',
+      async reply() {
+        return { text: '', videos: [{ mime: 'video/mp4', data: 'AAAA' }], htmls: [{ kind: 'html', title: '流程图', source: html }] }
+      }
+    }
+  }
+  const events = []
+  await C.runTurn({ session, adapters, member: 'chatgpt', text: '生成视频和流程图', emit: e => events.push(e) })
+  const done = events.find(e => e.type === 'member-done')
+  assert.equal(done.videos.length, 1)
+  assert.equal(done.htmls.length, 1)
+  assert.equal(session.messages[1].videos[0].mime, 'video/mp4')
+  assert.equal(session.messages[1].htmls[0].source, html)
+  const answers = C.roundAnswers(session, 1)
+  assert.equal(answers.chatgpt, '（回复了 1 个视频）（包含 1 个交互预览）')
+  const md = C.toMarkdown(session)
+  assert.ok(md.includes('<video controls src="data:video/mp4;base64,AAAA"></video>'))
+  assert.ok(md.includes('**交互预览：流程图**'))
+  assert.ok(md.includes('```html'))
+  assert.ok(md.includes('<h1>3D 太阳系</h1>'))
 })
 
 test('未知成员直接报错，不发请求', async () => {

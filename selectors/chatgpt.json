@@ -4,7 +4,7 @@
   "url": "https://chatgpt.com/",
   "match": "https://chatgpt.com/",
   "settleMs": 5000,
-  "timeoutMs": 180000,
+  "timeoutMs": 240000,
   "login": {
     "blocked": [
       "iframe[src*='challenges.cloudflare.com']",
@@ -34,9 +34,22 @@
     "button[aria-label*='Send']"
   ],
   "answer": [
+    "[data-transcript-key]:has(h4[data-conversation-role='assistant'])",
     "[data-chatgpt-assistant-response]",
     "[data-message-author-role='assistant'] .markdown",
     "[data-message-author-role='assistant']"
+  ],
+  "answerImage": [
+    "[data-testid='generated-image-gallery'] img",
+    "[data-testid='generated-image-preview'] img",
+    "img"
+  ],
+  "answerVideo": [
+    "video"
+  ],
+  "answerIgnore": [
+    "[data-testid='generated-image-gallery']",
+    "[data-testid='generated-image-preview']"
   ],
   "busy": [
     "button[data-testid='stop-button']",

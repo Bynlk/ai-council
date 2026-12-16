@@ -1,5 +1,5 @@
 /*
- * AI Council 0.4.0 · 主进程（trusted-worker）
+ * AI Council 0.5.0 · 主进程（trusted-worker）
  *
  * 职责：
  *   - 给面板提供 council:* RPC
@@ -25,6 +25,10 @@ const PLUGIN_ROOT = dirname(fileURLToPath(import.meta.url));
 const PANEL_EVENT = 'council:event';
 const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_TEXT = 8000;
+// 面板 ↔ 主进程的 plugin.request / 事件单条上限约 1MiB；图片/视频/HTML 都分片传，单块远低于上限
+const IMAGE_CHUNK = 320000;
+// HTML 源码可能含中文（UTF-8 一字符最多 3 字节），分片再小一点给 JSON 转义留余量
+const ASSET_CHUNK = 200000;
 
 export function defaultDirs() {
   const home = homedir();
@@ -108,7 +112,24 @@ export default async function activate(orca, deps = {}) {
 
   async function loadSession(id) {
     if (!SESSION_ID.test(String(id || ''))) return null;
-    return readJson(join(dirs.sessions, id + '.json'), null);
+    const session = await readJson(join(dirs.sessions, id + '.json'), null);
+    // 早期写入的图片/媒体可能没有 id，补一个稳定的 id，面板才取得到
+    if (session && Array.isArray(session.messages)) {
+      for (const msg of session.messages) {
+        if (!msg) continue;
+        const fix = (key, tag) => {
+          if (!Array.isArray(msg[key])) return;
+          msg[key] = msg[key].map((item, idx) => {
+            if (!item || item.id) return item;
+            return Object.assign({}, item, { id: (msg.id || 'asset') + '-' + tag + idx });
+          });
+        };
+        fix('images', 'i');
+        fix('videos', 'v');
+        fix('htmls', 'h');
+      }
+    }
+    return session;
   }
 
   async function listSessions() {
@@ -140,9 +161,66 @@ export default async function activate(orca, deps = {}) {
 
   /* ---------------- 事件 ---------------- */
 
+  /*
+   * 发给面板前把图片正文（base64）剥掉，只留 { id, mime, alt }：
+   * 面板需要看图时再用 council:image 分片取，避免整个会话超过桥的 1MiB 上限。
+   * 磁盘上的会话文件仍保留完整 data，导出 Markdown 也不受影响。
+   */
+  function panelImage(image) {
+    if (!image) return null;
+    return { id: String(image.id || ''), mime: String(image.mime || 'image/png'), alt: String(image.alt || '') };
+  }
+
+  function panelVideo(video) {
+    if (!video) return null;
+    return { id: String(video.id || ''), mime: String(video.mime || 'video/mp4'), alt: String(video.alt || '') };
+  }
+
+  function panelHtml(html) {
+    if (!html) return null;
+    return {
+      id: String(html.id || ''),
+      kind: 'html',
+      title: String(html.title || '交互式 HTML'),
+      size: String(html.source || '').length
+    };
+  }
+
+  function stripSessionAssets(session) {
+    if (!session || !Array.isArray(session.messages)) return session;
+    return Object.assign({}, session, {
+      messages: session.messages.map(msg => {
+        if (!msg) return msg;
+        const out = Object.assign({}, msg);
+        const hasImages = Array.isArray(msg.images);
+        const hasVideos = Array.isArray(msg.videos);
+        const hasHtmls = Array.isArray(msg.htmls);
+        // 保持空数组形态，避免调用方另外判断字段是否存在
+        if (hasImages) out.images = msg.images.map(panelImage).filter(Boolean);
+        if (hasVideos) out.videos = msg.videos.map(panelVideo).filter(Boolean);
+        if (hasHtmls) out.htmls = msg.htmls.map(panelHtml).filter(Boolean);
+        return out;
+      })
+    });
+  }
+
+  function panelSession(session) {
+    return stripSessionAssets(session);
+  }
+
+  function panelPayload(payload) {
+    if (!payload || typeof payload !== 'object') return payload || {};
+    const out = Object.assign({}, payload);
+    if (out.session) out.session = panelSession(out.session);
+    if (Array.isArray(out.images)) out.images = out.images.map(panelImage).filter(Boolean);
+    if (Array.isArray(out.videos)) out.videos = out.videos.map(panelVideo).filter(Boolean);
+    if (Array.isArray(out.htmls)) out.htmls = out.htmls.map(panelHtml).filter(Boolean);
+    return out;
+  }
+
   function post(type, payload) {
     try {
-      orca.panels.post(PANEL_EVENT, Object.assign({ type }, payload || {}));
+      orca.panels.post(PANEL_EVENT, Object.assign({ type }, panelPayload(payload)));
     } catch (err) {
       log('面板事件发送失败：' + C.errorText(err));
     }
@@ -444,7 +522,7 @@ export default async function activate(orca, deps = {}) {
   /* ---------------- RPC ---------------- */
 
   orca.panels.handle('council:status', async () => ({
-    session: state.session,
+    session: panelSession(state.session),
     status: statusOf(),
     members: await memberStatus(),
     probe: state.probeResults,
@@ -476,7 +554,7 @@ export default async function activate(orca, deps = {}) {
     await saveSession(session);
     post('session', { session });
     post('state', { session, status: statusOf() });
-    return { session, sessionId: session.id };
+    return { session: panelSession(session), sessionId: session.id };
   });
 
   /*
@@ -512,7 +590,7 @@ export default async function activate(orca, deps = {}) {
       { kind: 'ask' }
     );
     if (job.error) return { error: '上一件还没跑完，先等它结束或点停止', code: 'BUSY' };
-    return { started: true, sessionId: session.id, session, member: memberId, round };
+    return { started: true, sessionId: session.id, session: panelSession(session), member: memberId, round };
   });
 
   /* 只记录用户说的话：不发给任何 AI */
@@ -532,7 +610,7 @@ export default async function activate(orca, deps = {}) {
     await saveSession(session);
     post('message', { message });
     emitState();
-    return { message, session, sessionId: session.id };
+    return { message, session: panelSession(session), sessionId: session.id };
   });
 
   /* 重试：只补那一条失败的回答，不新增提问 */
@@ -624,7 +702,7 @@ export default async function activate(orca, deps = {}) {
       await saveSession(state.session);
     }
     post('state', { session: state.session, status: statusOf() });
-    return { members: await memberStatus(), session: state.session, config: { members: state.config.members } };
+    return { members: await memberStatus(), session: panelSession(state.session), config: { members: state.config.members } };
   });
 
   orca.panels.handle('council:history:list', async () => ({ items: await listSessions() }));
@@ -634,7 +712,88 @@ export default async function activate(orca, deps = {}) {
     if (!SESSION_ID.test(String(id || ''))) return { error: '无效的会话 ID', code: 'BAD_ID' };
     const session = state.session && state.session.id === id ? state.session : await loadSession(id);
     if (!session) return { error: '找不到这个会话', code: 'NOT_FOUND' };
-    return { session };
+    return { session: panelSession(session) };
+  });
+
+  /*
+   * 分片读取回复里的图片（base64），避开桥的 1MiB 上限。
+   * 面板按 offset 连续取，直到 next < 0。
+   */
+  orca.panels.handle('council:image', async input => {
+    const raw = input || {};
+    const id = String(raw.id || '');
+    const offset = Math.max(0, Number(raw.offset) || 0);
+    if (!id) return { error: '缺少图片 ID', code: 'BAD_IMAGE' };
+    let session = state.session;
+    if (raw.sessionId && (!session || session.id !== raw.sessionId)) session = await loadSession(raw.sessionId);
+    let found = null;
+    if (session) {
+      for (const msg of session.messages || []) {
+        for (const img of (msg && msg.images) || []) {
+          if (img && img.id === id) {
+            found = img;
+            break;
+          }
+        }
+        if (found) break;
+      }
+    }
+    if (!found) return { error: '找不到这张图片', code: 'NOT_FOUND' };
+    const data = String(found.data || '');
+    const chunk = data.slice(offset, offset + IMAGE_CHUNK);
+    const next = offset + chunk.length < data.length ? offset + chunk.length : -1;
+    return { id, mime: found.mime || 'image/png', alt: found.alt || '', offset, data: chunk, next };
+  });
+
+  /*
+   * 通用素材分片：面板用同一个入口取回图片、视频、HTML 源码，按 offset 连续取到 next < 0。
+   */
+  orca.panels.handle('council:asset', async input => {
+    const raw = input || {};
+    const id = String(raw.id || '');
+    const offset = Math.max(0, Number(raw.offset) || 0);
+    if (!id) return { error: '缺少素材 ID', code: 'BAD_ASSET' };
+    let session = state.session;
+    if (raw.sessionId && (!session || session.id !== raw.sessionId)) session = await loadSession(raw.sessionId);
+    let found = null;
+    let kind = '';
+    if (session) {
+      outer: for (const msg of session.messages || []) {
+        for (const [key, k] of [['images', 'image'], ['videos', 'video'], ['htmls', 'html']]) {
+          for (const item of (msg && msg[key]) || []) {
+            if (item && item.id === id) {
+              found = item;
+              kind = k;
+              break outer;
+            }
+          }
+        }
+      }
+    }
+    if (!found) return { error: '找不到这个素材', code: 'NOT_FOUND' };
+    const data = kind === 'html' ? String(found.source || '') : String(found.data || '');
+    const chunk = data.slice(offset, offset + ASSET_CHUNK);
+    const next = offset + chunk.length < data.length ? offset + chunk.length : -1;
+    if (kind === 'html') {
+      return {
+        id,
+        kind,
+        title: String(found.title || '交互式 HTML'),
+        offset,
+        data: chunk,
+        next
+      };
+    }
+    const fallbackMime = kind === 'video' ? 'video/mp4' : 'image/png';
+    return {
+      id,
+      kind,
+      mime: found.mime || fallbackMime,
+      alt: found.alt || '',
+      offset,
+      data: chunk,
+      next
+    };
   });
 
   orca.panels.handle('council:history:delete', async input => {
@@ -707,7 +866,7 @@ export default async function activate(orca, deps = {}) {
     return { started: true, sites };
   });
 
-  log('AI Council 0.4.0 已启动；会话目录 ' + dirs.sessions + '；网页模式走 Orca 内置浏览器');
+  log('AI Council 0.5.0 已启动；会话目录 ' + dirs.sessions + '；网页模式走 Orca 内置浏览器');
 
   return {
     dispose() {

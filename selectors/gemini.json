@@ -4,7 +4,7 @@
   "url": "https://gemini.google.com/app",
   "match": "https://gemini.google.com/",
   "settleMs": 3000,
-  "timeoutMs": 180000,
+  "timeoutMs": 240000,
   "login": {
     "blocked": [
       "iframe[src*='recaptcha']",
@@ -36,6 +36,15 @@
     "message-content.model-response-text",
     "structured-content-container.model-response-text",
     "model-response-content"
+  ],
+  "answerImage": [
+    "img"
+  ],
+  "answerVideo": [
+    "video"
+  ],
+  "answerIgnore": [
+    "inline-preview"
   ],
   "busy": [
     "mat-progress-bar",
