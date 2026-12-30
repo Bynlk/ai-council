@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { pageScript, statusFromState, samePage, OrcaBrowser, loadAllSiteConfigs, resolveCli, SITES } from '../adapters/browser.mjs'
 
 test('Windows 下使用资源目录里的 CLI，避免从工作目录启动同名桌面程序', () => {
@@ -108,7 +108,7 @@ test('stripPrefix 去掉站点自带的「XXX 说：」前缀', () => {
 })
 
 test('三家的选择器配置都能加载，输入框 / 回复节点 / 登录标记齐全', async () => {
-  const root = join(import.meta.dirname, '..');
+  const root = fileURLToPath(new URL('..', import.meta.url));
   const configs = await loadAllSiteConfigs(root);
   for (const site of SITES) {
     const cfg = configs[site];
